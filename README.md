@@ -23,6 +23,10 @@
   and [@tomek-szczesny](https://github.com/tomek-szczesny):
   <https://github.com/labelle-org/labelle>
 
+> **About this fork:** the `tsc-tspl-support` branch adds TSC thermal label
+> printers (tested on the TSC TA210), a canvas label editor, roll and ribbon
+> media, and pluggable cutters. See [What's new](#whats-new-in-this-fork).
+
 Prefer a browser to the command line or desktop GUI?
 [**Labelle Web**](https://github.com/labelle-org/labelle-web) is a sibling
 `labelle-org` project that wraps this library in a web interface, so you can
@@ -36,7 +40,11 @@ design and print labels from any device on your network. See
 * Barcode printing
 * Image printing
 * Combinations of the above
-* GUI Application based on PyQt6
+* Canvas label editor (PyQt6) with templates, undo/redo and light/dark themes
+* TSC thermal label printers (TSPL), including 4x6 in shipping labels
+* Die-cut labels, continuous rolls and fabric/satin ribbon
+* Optional cutters: TSC cutter module or a generic serial cutter
+* Classic node-list GUI still available with `labelle-gui --classic`
 * Windows support by setting the driver to WinUSB using [Zadig](https://zadig.akeo.ie/)
 
 ### Supported devices
@@ -46,8 +54,11 @@ design and print labels from any device on your network. See
 * DYMO LabelManager 280
 * DYMO LabelManager 420P
 * DYMO LabelManager Wireless PnP
+* TSC TA210 (203 dpi, TSPL over USB). Other TSPL printers will probably work
+  once their USB id is added to `TSC_PRODUCTS` in
+  [constants.py](src/labelle/lib/constants.py).
 
-Labelle is not affiliated with DYMO. Please see the [disclaimer](#disclaimers) below.
+Labelle is not affiliated with DYMO or TSC. Please see the [disclaimer](#disclaimers) below.
 
 For more information about experimental device support, see [#4](https://github.com/labelle-org/labelle/issues/4).
 
@@ -107,7 +118,96 @@ You do not have sufficient access to the device. You probably want to add the a 
 ...
 ```
 
+For the TSC TA210 the rule is:
+
+```bash
+echo 'ACTION=="add", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1203", ATTRS{idProduct}=="0136", MODE="0666"' | sudo tee /etc/udev/rules.d/91-labelle-1203-0136.rules
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
 <!-- markdownlint-enable MD013 -->
+
+To install this fork's branch:
+
+```bash
+pipx install --force git+https://github.com/coman3/labelle@tsc-tspl-support
+```
+
+## What's new in this fork
+
+### Canvas editor
+
+`labelle-gui` now opens a WYSIWYG editor laid out in millimetres at the
+printer's real resolution.
+
+![Editor with a shipping label](doc/editor-shipping-label.png)
+
+* Elements: text (fit-to-box or fixed size), QR code, barcode, image (dithered
+  or thresholded), rectangle, ellipse and line. Any element can be white on
+  black, rotated or locked.
+* Drag to move, handles to resize, snapping to a grid and smart guides (hold
+  `Alt` to turn snapping off), arrow keys to nudge (`Shift` for 5 mm).
+* Undo/redo, copy/paste, duplicate, layers, align and distribute.
+* Templates: shipping label (portrait and landscape), address, asset tag,
+  price tag, ribbon banner and tape label. They scale to the loaded media.
+* Designs save as `*.labelle.json`, and can be exported to PNG or printed
+  from the command line with `labelle --template`.
+* Light and dark themes (View menu).
+
+The **Printer** tab picks the printer, media, print method, speed, darkness,
+copies and cutter. Without a printer attached you can still design for a TSC
+or Dymo and export a PNG.
+
+![Ribbon design with the printer panel, dark theme](doc/editor-ribbon-dark.png)
+
+### Media
+
+| Kind | Presets | Notes |
+|------|---------|-------|
+| Die-cut labels | `4x6in`, `100x150mm`, `4x4in`, `4x3in`, `4x2in`, `3x2in`, `2x1in` | Uses the gap sensor |
+| Continuous roll | `roll-4in`, `roll-3in`, `roll-2in` | Length follows the design |
+| Fabric/satin ribbon | `ribbon-100mm` to `ribbon-15mm` | Thermal transfer, needs an ink ribbon |
+
+When a printer is connected, the size and gap it is configured for are offered
+as the "loaded" media. Long roll jobs are split into pages the printer can
+handle and printed seamlessly.
+
+> **Note:** TSC printers remember the print method. After printing on ribbon,
+> set Method to "Direct thermal" before going back to direct-thermal labels.
+
+### Cutters
+
+Cutting is pluggable and set up in the Printer tab:
+
+* **TSC cutter module:** cut after every N labels or at the end of the job.
+* **External serial cutter:** any cutter that takes a command over a serial
+  port. The printer feeds the cut point to the blade, labelle sends the cut
+  command (default `CUT\n`), optionally waits for an acknowledgement, then
+  backfeeds. Cut every N labels, at the end of the job, or every X mm along a
+  roll. Port, baud rate, command, acknowledgement, blade offset and timings
+  are all configurable, and a **Test cut** button checks the wiring.
+
+### Command line
+
+```bash
+# 4x6 in shipping label with a QR code
+labelle --media 4x6in --qr "https://example.com/track/1" "SHIP TO" "Jane Citizen"
+
+# Portrait orientation, slower and darker for sharper output
+labelle --media 4x6in --orientation portrait --speed 2 --density 10 "Fragile"
+
+# Print a design from the editor, three copies
+labelle --template shipping.labelle.json --copies 3
+
+# Preview without printing
+labelle --media ribbon-50mm --output png "Happy Birthday!"
+```
+
+`--speed`, `--density` and the print method are stored by the printer.
+`labelle list-devices` lists connected printers.
+
+The TSC driver talks raw TSPL over USB, so anything the printer supports can
+be added in [tsc_labeler.py](src/labelle/lib/devices/tsc_labeler.py).
 
 ## Testing experimental features
 
@@ -245,6 +345,10 @@ Which looks like this:
 ### Run Labelle GUI
 
 ```labelle-gui```
+
+This opens the canvas editor described [above](#canvas-editor). You can pass
+a `*.labelle.json` file to open it. The original node-list GUI below is still
+available with `labelle-gui --classic`.
 
 ### GUI App Features
 
