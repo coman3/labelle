@@ -23,7 +23,7 @@
   and [@tomek-szczesny](https://github.com/tomek-szczesny):
   <https://github.com/labelle-org/labelle>
 
-> **About this fork:** the `tsc-tspl-support` branch adds TSC thermal label
+> **About this fork:** this fork adds TSC thermal label
 > printers (tested on the TSC TA210), a canvas label editor, roll and ribbon
 > media, and pluggable cutters. See [What's new](#whats-new-in-this-fork).
 
@@ -127,10 +127,10 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 <!-- markdownlint-enable MD013 -->
 
-To install this fork's branch:
+To install this fork:
 
 ```bash
-pipx install --force git+https://github.com/coman3/labelle@tsc-tspl-support
+pipx install --force git+https://github.com/coman3/labelle
 ```
 
 ## What's new in this fork
