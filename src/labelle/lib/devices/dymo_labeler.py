@@ -15,7 +15,16 @@ import usb
 from PIL import Image
 from usb.core import NoBackendError, USBError
 
-from labelle.lib.constants import ESC, SYN
+from labelle.lib.constants import DPI, ESC, SYN
+from labelle.lib.devices.finishing import Finishing
+from labelle.lib.devices.labeler import (
+    CancelCallback,
+    Labeler,
+    LabelerPrintError,
+    PageSetup,
+    PrintCancelledError,
+    ProgressCallback,
+)
 from labelle.lib.devices.usb_device import UsbDevice, UsbDeviceError
 from labelle.lib.utils import mm_to_px
 
@@ -29,10 +38,8 @@ class DymoLabelerDetectError(Exception):
         super().__init__(msg)
 
 
-class DymoLabelerPrintError(Exception):
-    def __init__(self, error: str):
-        msg = f"Print error: {error}"
-        super().__init__(msg)
+class DymoLabelerPrintError(LabelerPrintError):
+    pass
 
 
 class DymoLabelerFunctions:
@@ -234,9 +241,10 @@ class DymoLabelerFunctions:
         LOG.debug(f"Post-send response: {status}")
 
 
-class DymoLabeler:
+class DymoLabeler(Labeler):
     _device: UsbDevice | None
     tape_size_mm: int
+    dpi = DPI
 
     LABELER_DISTANCE_BETWEEN_PRINT_HEAD_AND_CUTTER_MM = 8.1
     LABELER_PRINT_HEAD_HEIGHT_MM = 8.2
@@ -259,6 +267,18 @@ class DymoLabeler:
         self._device = device
 
     @property
+    def media_options(self) -> list[tuple[str, int]]:
+        return [(f"{size} mm tape", size) for size in self.SUPPORTED_TAPE_SIZES_MM]
+
+    @property
+    def media(self) -> int:
+        return self.tape_size_mm
+
+    @media.setter
+    def media(self, value: int) -> None:
+        self.tape_size_mm = value
+
+    @property
     def height_px(self):
         return DymoLabelerFunctions.height_px(self.tape_size_mm)
 
@@ -270,6 +290,48 @@ class DymoLabeler:
             devin=self._device.devin,
             synwait=64,
         )
+
+    @property
+    def _cutter_gap_px(self) -> int:
+        return round(mm_to_px(self.LABELER_DISTANCE_BETWEEN_PRINT_HEAD_AND_CUTTER_MM))
+
+    def page_setup(self) -> PageSetup:
+        gap = self._cutter_gap_px
+        return PageSetup(
+            dpi=self.dpi,
+            height_px=self.height_px,
+            width_px=None,
+            feed_along_x=True,
+            safe_margin_px=(gap, 0, gap, 0),
+            description=f"{self.tape_size_mm} mm tape",
+        )
+
+    def print_page(
+        self,
+        page: Image.Image,
+        copies: int = 1,
+        finishing: Finishing | None = None,
+        progress: ProgressCallback | None = None,
+        cancelled: CancelCallback | None = None,
+    ) -> None:
+        """Print a page. Dymo printers cut each label, so finishing is ignored.
+
+        The print head sits a cutter gap ahead of the cutter: the first gap of the
+        page can't be printed, and the tape must run on by a gap after the
+        content so the cut lands at the page's end.
+        """
+        gap = self._cutter_gap_px
+        content = page.crop((gap, 0, max(gap + 1, page.width), self.height_px))
+        bitmap = Image.new("1", (content.width + gap, self.height_px), 0)
+        bitmap.paste(content, (0, 0))
+        for index in range(copies):
+            if cancelled is not None and cancelled():
+                raise PrintCancelledError()
+            if progress is not None:
+                progress(index, copies, f"Printing label {index + 1} of {copies}")
+            self.print(bitmap.copy())
+        if progress is not None:
+            progress(copies, copies, "Done")
 
     @property
     def minimum_horizontal_margin_mm(self):
@@ -291,7 +353,7 @@ class DymoLabeler:
         return self._device
 
     @device.setter
-    def device(self, device: UsbDevice | None):
+    def device(self, device: UsbDevice | None) -> None:
         try:
             if device:
                 device.setup()
@@ -299,10 +361,6 @@ class DymoLabeler:
             device = None
             LOG.error(e)
         self._device = device
-
-    @property
-    def is_ready(self) -> bool:
-        return self.device is not None
 
     def print(
         self,

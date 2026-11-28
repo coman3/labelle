@@ -30,6 +30,7 @@ class MarginsRenderEngine(RenderEngine):
         labeler_margin_px: tuple[float, float] = (0, 0),
         max_width_px: float | None = None,
         min_width_px: float | None = 0,
+        shrink_to_fit: bool = False,
     ):
         super().__init__()
         labeler_horizontal_margin_px, labeler_vertical_margin_px = labeler_margin_px
@@ -52,6 +53,7 @@ class MarginsRenderEngine(RenderEngine):
             self.min_width_px = min_width_px
         self.labeler_vertical_margin_px = labeler_vertical_margin_px
         self.max_width_px = max_width_px
+        self.shrink_to_fit = shrink_to_fit
         self.render_engine = render_engine
 
     def _calculate_visible_width(self, payload_width_px: int) -> float:
@@ -70,10 +72,52 @@ class MarginsRenderEngine(RenderEngine):
     def render(self, _: RenderContext) -> Image.Image:
         raise RuntimeError("This should never be called")
 
+    # Bounds the number of re-renders when shrinking content to fit.
+    _MAX_SHRINK_ITERATIONS = 10
+    _MIN_SHRINK_HEIGHT_PX = 8
+
+    def _render_payload(self, context: RenderContext) -> Image.Image:
+        """Render the payload, shrinking it if needed to fit a fixed-size label.
+
+        Content on page-style labels (e.g. 4x6" shipping labels) has a fixed length,
+        so instead of failing when the content is too long, re-render it with a
+        reduced height until it fits, and center it vertically. Re-rendering (rather
+        than scaling the bitmap) keeps text and barcodes crisp.
+        """
+        payload_bitmap = self.render_engine.render(context)
+        if not self.shrink_to_fit or self.max_width_px is None:
+            return payload_bitmap
+        available_px = self.max_width_px - self.visible_horizontal_margin_px * 2.0
+        if available_px <= 0:
+            return payload_bitmap
+        height_px = context.height_px
+        for _ in range(self._MAX_SHRINK_ITERATIONS):
+            if payload_bitmap.width <= available_px:
+                break
+            new_height_px = math.floor(
+                height_px * available_px / payload_bitmap.width * 0.99
+            )
+            # Ensure progress even when rounding would keep the height unchanged
+            new_height_px = min(new_height_px, height_px - 1)
+            if new_height_px < self._MIN_SHRINK_HEIGHT_PX:
+                break
+            height_px = new_height_px
+            payload_bitmap = self.render_engine.render(
+                context._replace(height_px=height_px)
+            )
+        if payload_bitmap.height < context.height_px:
+            centered = Image.new("1", (payload_bitmap.width, context.height_px))
+            centered.paste(
+                payload_bitmap,
+                box=(0, (context.height_px - payload_bitmap.height) // 2),
+            )
+            payload_bitmap = centered
+        return payload_bitmap
+
     def render_with_meta(
         self, context: RenderContext
     ) -> tuple[Image.Image, dict[str, float]]:
-        payload_bitmap = self.render_engine.render(context)
+        payload_bitmap = self._render_payload(context)
         payload_width_px = payload_bitmap.width
         label_width_px = self._calculate_visible_width(payload_width_px)
         padding_px = label_width_px - payload_width_px  # sum of margins from both sides

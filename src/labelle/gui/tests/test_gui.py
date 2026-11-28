@@ -1,9 +1,17 @@
+import pytest
 from pytestqt.qtbot import QtBot
 
 from labelle.gui.gui import LabelleWindow
 from labelle.gui.q_label_widgets import (
     TextDymoLabelWidget,
 )
+from labelle.lib.devices.usb_device import UsbDevice
+
+
+@pytest.fixture(autouse=True)
+def no_usb_devices(monkeypatch):
+    """Keep the test independent of any printers attached to this machine."""
+    monkeypatch.setattr(UsbDevice, "supported_devices", staticmethod(set))
 
 
 def test_main_window(qtbot: QtBot):

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 from PyQt6 import QtCore
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QCheckBox, QComboBox, QLabel, QSpinBox, QToolBar, QWidget
 
 from labelle.lib.constants import Direction
@@ -26,7 +28,7 @@ class Settings:
     justify: Direction
     min_label_width_mm: float
     preview_show_margins: bool
-    tape_size_mm: int
+    media: Any
 
 
 class QSettingsToolbar(QToolBar):
@@ -40,7 +42,10 @@ class QSettingsToolbar(QToolBar):
         self._justify = QComboBox()
         self._min_label_width_mm = QSpinBox()
         self._preview_show_margins = QCheckBox()
-        self._tape_size_mm = QComboBox()
+        self._labeler_margin_mm: int | None = None
+        self._min_label_width_actions: list[QAction | None] = []
+        self._media = QComboBox()
+        self._min_label_width_label = QLabel("Min Label Length [mm]:")
 
         self._init_elements()
         self._init_connections()
@@ -57,20 +62,44 @@ class QSettingsToolbar(QToolBar):
 
     def update_labeler_context(
         self,
-        supported_tape_sizes: tuple[int, ...],
-        installed_tape_size: int,
+        media_options: list[tuple[str, Any]],
+        installed_media: Any,
         minimum_horizontal_margin_mm: float,
+        has_fixed_length: bool = False,
     ) -> None:
-        for tape_size_mm in supported_tape_sizes:
-            self._tape_size_mm.addItem(str(tape_size_mm), tape_size_mm)
-        tape_size_index = supported_tape_sizes.index(installed_tape_size)
-        self._tape_size_mm.setCurrentIndex(tape_size_index)
+        """Reconfigure the toolbar for the capabilities of the selected labeler.
 
-        h_margins_mm = round(minimum_horizontal_margin_mm)
-        self._horizontal_margin_mm.setMinimum(h_margins_mm)
-        if not self._horizontal_margin_mm.value():
-            self._horizontal_margin_mm.setValue(h_margins_mm)
-        self._min_label_width_mm.setMinimum(h_margins_mm * 2)
+        Does not emit settings_changed_signal; call on_settings_changed afterwards.
+        """
+        widgets = (self._media, self._horizontal_margin_mm, self._min_label_width_mm)
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            self._media.clear()
+            for name, media in media_options:
+                self._media.addItem(name, media)
+            values = [media for _, media in media_options]
+            if installed_media in values:
+                self._media.setCurrentIndex(values.index(installed_media))
+
+            h_margins_mm = round(minimum_horizontal_margin_mm)
+            self._horizontal_margin_mm.setMinimum(h_margins_mm)
+            if (
+                not self._horizontal_margin_mm.value()
+                or self._labeler_margin_mm != h_margins_mm
+            ):
+                # Reset to the labeler's default when switching labelers
+                self._horizontal_margin_mm.setValue(h_margins_mm)
+            self._labeler_margin_mm = h_margins_mm
+            self._min_label_width_mm.setMinimum(h_margins_mm * 2)
+
+            # The label length of page-style media is fixed by the media
+            for action in self._min_label_width_actions:
+                if action is not None:
+                    action.setVisible(not has_fixed_length)
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
 
     def _init_connections(self) -> None:
         self._background_color.currentTextChanged.connect(self.on_settings_changed)
@@ -79,17 +108,19 @@ class QSettingsToolbar(QToolBar):
         self._justify.currentTextChanged.connect(self.on_settings_changed)
         self._min_label_width_mm.valueChanged.connect(self.on_settings_changed)
         self._preview_show_margins.stateChanged.connect(self.on_settings_changed)
-        self._tape_size_mm.currentTextChanged.connect(self.on_settings_changed)
+        self._media.currentIndexChanged.connect(self.on_settings_changed)
 
     def _init_layout(self) -> None:
         self.addWidget(QLabel("Margin [mm]:"))
         self.addWidget(self._horizontal_margin_mm)
         self.addSeparator()
-        self.addWidget(QLabel("Tape Size [mm]:"))
-        self.addWidget(self._tape_size_mm)
+        self.addWidget(QLabel("Media:"))
+        self.addWidget(self._media)
         self.addSeparator()
-        self.addWidget(QLabel("Min Label Length [mm]:"))
-        self.addWidget(self._min_label_width_mm)
+        self._min_label_width_actions = [
+            self.addWidget(self._min_label_width_label),
+            self.addWidget(self._min_label_width_mm),
+        ]
         self.addSeparator()
         self.addWidget(QLabel("Justify:"))
         self.addWidget(self._justify)
@@ -110,7 +141,7 @@ class QSettingsToolbar(QToolBar):
             justify=Direction(self._justify.currentText()),
             min_label_width_mm=self._min_label_width_mm.value(),
             preview_show_margins=self._preview_show_margins.isChecked(),
-            tape_size_mm=self._tape_size_mm.currentData(),
+            media=self._media.currentData(),
         )
 
     def on_settings_changed(self) -> None:

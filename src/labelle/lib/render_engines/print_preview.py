@@ -24,6 +24,7 @@ class PrintPreviewRenderEngine(RenderEngine):
         labeler_margin_px: tuple[float, float] = (0, 0),
         max_width_px: float | None = None,
         min_width_px: float = 0,
+        shrink_to_fit: bool = False,
     ):
         super().__init__()
         self.render_engine = MarginsRenderEngine(
@@ -34,6 +35,7 @@ class PrintPreviewRenderEngine(RenderEngine):
             labeler_margin_px=labeler_margin_px,
             max_width_px=max_width_px,
             min_width_px=min_width_px,
+            shrink_to_fit=shrink_to_fit,
         )
 
     @staticmethod
@@ -166,28 +168,28 @@ class PrintPreviewRenderEngine(RenderEngine):
             # payload width
             {
                 "xy": (self.X_MARGIN_PX + label_width / 2, preview_width_mark_y),
-                "text": f"{px_to_mm(label_width - x_margin * 2)} mm",
+                "text": f"{px_to_mm(label_width - x_margin * 2, context.dpi)} mm",
                 "anchor": "mm",
                 "align": "center",
             },
             # label width
             {
                 "xy": (self.X_MARGIN_PX + label_width / 2, label_width_mark_y),
-                "text": f"{px_to_mm(label_width)} mm",
+                "text": f"{px_to_mm(label_width, context.dpi)} mm",
                 "anchor": "mm",
                 "align": "center",
             },
             # payload height
             {
                 "xy": (preview_width_mark_x, self.DY + label_height / 2 - self.DY),
-                "text": f"{px_to_mm(label_height - y_margin * 2)} mm",
+                "text": f"{px_to_mm(label_height - y_margin * 2, context.dpi)} mm",
                 "anchor": "mm",
                 "align": "center",
             },
             # label height
             {
                 "xy": (label_width_mark_x, self.DY + label_height / 2 + self.DY),
-                "text": f"{px_to_mm(label_height)} mm",
+                "text": f"{px_to_mm(label_height, context.dpi)} mm",
                 "anchor": "mm",
                 "align": "center",
             },

@@ -17,6 +17,7 @@ class PrintPayloadRenderEngine(RenderEngine):
         labeler_margin_px: tuple[float, float] = (0, 0),
         max_width_px: float | None = None,
         min_width_px: float | None = 0,
+        shrink_to_fit: bool = False,
     ):
         super().__init__()
         self.render_engine = MarginsRenderEngine(
@@ -27,6 +28,7 @@ class PrintPayloadRenderEngine(RenderEngine):
             labeler_margin_px=labeler_margin_px,
             max_width_px=max_width_px,
             min_width_px=min_width_px,
+            shrink_to_fit=shrink_to_fit,
         )
 
     def render(self, _: RenderContext) -> Image.Image:

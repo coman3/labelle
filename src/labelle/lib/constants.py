@@ -50,6 +50,12 @@ SUPPORTED_PRODUCTS = {
 }
 DEV_VENDOR = 0x0922
 
+# TSC Auto ID Technology label printers, which speak the TSPL / TSPL2 language.
+TSC_VENDOR = 0x1203
+TSC_PRODUCTS = {
+    0x0136: "TSC TA210",
+}
+
 PRINTER_INTERFACE_CLASS = 0x07
 HID_INTERFACE_CLASS = 0x03
 
@@ -64,7 +70,8 @@ FONT_SIZERATIO = 7 / 8
 DEFAULT_MARGIN_PX = 56
 VERTICAL_PREVIEW_MARGIN_PX = 13
 
-DPI = 180
+DPI = 180  # Dymo LabelManager print head resolution
+TSC_DPI = 203  # TSC desktop printers (8 dots/mm)
 MM_PER_INCH = 25.4
 PIXELS_PER_MM = DPI / MM_PER_INCH
 

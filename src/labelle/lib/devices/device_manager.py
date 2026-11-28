@@ -4,10 +4,6 @@ import logging
 
 from usb.core import NoBackendError, USBError
 
-from labelle.lib.constants import (
-    SUPPORTED_PRODUCTS,
-    UNCONFIRMED_MESSAGE,
-)
 from labelle.lib.devices.usb_device import UsbDevice
 
 LOG = logging.getLogger(__name__)
@@ -73,15 +69,11 @@ class DeviceManager:
         if len(devices) == 0:
             raise DeviceManagerError("No matching devices found")
         if len(devices) > 1:
-            LOG.debug("Found multiple matching Dymo devices. Using first device")
+            LOG.debug("Found multiple matching devices. Using first device")
         else:
             LOG.debug("Found single device")
         for dev in devices:
             LOG.debug(dev.device_info)
         dev = devices[0]
-        if dev.is_supported:
-            msg = f"Recognized device as {SUPPORTED_PRODUCTS[dev.id_product]}"
-        else:
-            msg = f"Unrecognized device: {hex(dev.id_product)}. {UNCONFIRMED_MESSAGE}"
-        LOG.debug(msg)
+        LOG.debug(f"Recognized device as {dev.display_name}")
         return dev

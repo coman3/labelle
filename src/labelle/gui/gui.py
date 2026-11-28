@@ -15,7 +15,9 @@ from labelle.gui.q_render import QRender
 from labelle.gui.q_settings_toolbar import QSettingsToolbar, Settings
 from labelle.lib.constants import ICON_DIR
 from labelle.lib.devices.device_manager import DeviceManager
-from labelle.lib.devices.dymo_labeler import DymoLabeler, DymoLabelerPrintError
+from labelle.lib.devices.dymo_labeler import DymoLabeler
+from labelle.lib.devices.factory import labeler_class_for_device
+from labelle.lib.devices.labeler import Labeler, LabelerPrintError
 from labelle.lib.env_config import is_verbose_env_vars
 from labelle.lib.logger import configure_logging, set_not_verbose
 from labelle.lib.render_engines import RenderContext
@@ -27,7 +29,7 @@ LOG = logging.getLogger(__name__)
 class LabelleWindow(QWidget):
     _label_bitmap_to_print: Image.Image | None
     _device_manager: DeviceManager
-    _dymo_labeler: DymoLabeler
+    _labeler: Labeler
     _render_context: RenderContext
     _render_widget: QWidget
 
@@ -60,11 +62,15 @@ class LabelleWindow(QWidget):
         self.setGeometry(200, 200, 1100, 400)
 
         self._device_manager = DeviceManager()
-        self._dymo_labeler = DymoLabeler()
+        self._labeler = DymoLabeler()
+        self._update_labeler_context()
+
+    def _update_labeler_context(self) -> None:
         self._settings_toolbar.update_labeler_context(
-            supported_tape_sizes=self._dymo_labeler.SUPPORTED_TAPE_SIZES_MM,
-            installed_tape_size=self._dymo_labeler.tape_size_mm,
-            minimum_horizontal_margin_mm=self._dymo_labeler.minimum_horizontal_margin_mm,
+            media_options=self._labeler.media_options,
+            installed_media=self._labeler.media,
+            minimum_horizontal_margin_mm=self._labeler.minimum_horizontal_margin_mm,
+            has_fixed_length=self._labeler.fixed_length_px is not None,
         )
 
     def _init_connections(self) -> None:
@@ -97,25 +103,27 @@ class LabelleWindow(QWidget):
         self.setLayout(self._window_layout)
 
     def _on_settings_changed(self, settings: Settings) -> None:
-        assert self._dymo_labeler is not None
-        self._dymo_labeler.tape_size_mm = settings.tape_size_mm
+        assert self._labeler is not None
+        if settings.media is not None:
+            self._labeler.media = settings.media
 
         # Update render context
         self._render_context = RenderContext(
             foreground_color=settings.foreground_color,
             background_color=settings.background_color,
-            height_px=self._dymo_labeler.height_px,
+            height_px=self._labeler.height_px,
             preview_show_margins=settings.preview_show_margins,
+            dpi=self._labeler.dpi,
         )
         self._label_list.update_params(
-            dymo_labeler=self._dymo_labeler,
+            labeler=self._labeler,
             h_margin_mm=settings.horizontal_margin_mm,
             min_label_width_mm=settings.min_label_width_mm,
             render_context=self._render_context,
             justify=settings.justify,
         )
 
-        is_ready = self._dymo_labeler.is_ready
+        is_ready = self._labeler.is_ready
         self._settings_toolbar.setEnabled(is_ready)
         self._label_list.setEnabled(is_ready)
         self._render_widget.setEnabled(is_ready)
@@ -130,37 +138,66 @@ class LabelleWindow(QWidget):
         try:
             if self._label_bitmap_to_print is None:
                 raise RuntimeError("No label to print! Call update_label_render first.")
-            assert self._dymo_labeler is not None
-            self._dymo_labeler.print(self._label_bitmap_to_print)
-        except DymoLabelerPrintError as err:
+            assert self._labeler is not None
+            self._labeler.print(self._label_bitmap_to_print)
+        except LabelerPrintError as err:
             crash_msg_box(self, "Printing Failed!", err)
 
     def _on_device_selected(self) -> None:
-        self._dymo_labeler.device = self._device_selector.selected_device
+        device = self._device_selector.selected_device
+        if device is not None:
+            labeler_class = labeler_class_for_device(device)
+            if not isinstance(self._labeler, labeler_class):
+                self._labeler = labeler_class()
+        self._labeler.device = device
+        # The device may have reported its loaded media, so refresh the options
+        self._update_labeler_context()
         self._settings_toolbar.on_settings_changed()
 
 
-def parse(app) -> None:
+def parse(app) -> tuple[bool, list[str]]:
     """Parse the arguments and options of the given app object."""
     parser = QCommandLineParser()
     parser.addHelpOption()
 
     verbose_option = QCommandLineOption(["v", "verbose"], "Verbose output.")
     parser.addOption(verbose_option)
+    classic_option = QCommandLineOption(
+        ["classic"], "Use the classic (list-based) label editor."
+    )
+    parser.addOption(classic_option)
+    parser.addPositionalArgument("file", "Label to open (*.labelle.json)", "[file]")
     parser.process(app)
 
     is_verbose = parser.isSet(verbose_option)
     if (not is_verbose) and (not is_verbose_env_vars()):
         # Neither the --verbose flag nor the environment variable is set.
         set_not_verbose()
+    return parser.isSet(classic_option), parser.positionalArguments()
 
 
 def main() -> None:
     configure_logging()
     with system_run():
         app = QApplication(sys.argv)
-        parse(app)
-        window = LabelleWindow()
+        app.setApplicationName("Labelle")
+        app.setOrganizationName("labelle")
+        classic, files = parse(app)
+        window: QWidget
+        if classic:
+            window = LabelleWindow()
+        else:
+            from PyQt6.QtCore import QSettings
+
+            from labelle.gui.editor import theme
+            from labelle.gui.editor.window import EditorWindow
+
+            choice = QSettings("labelle", "editor").value("theme", "system")
+            theme.apply(app, None if choice == "system" else choice == "dark")
+            editor = EditorWindow()
+            if files:
+                editor.open_document(files[0])
+            window = editor
         window.show()
         sys.exit(app.exec())
 

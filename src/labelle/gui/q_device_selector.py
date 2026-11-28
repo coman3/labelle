@@ -51,7 +51,7 @@ class QDeviceSelector(QToolBar):
         old_hashes = {device.hash for device in self.device_manager.devices}
         self._devices.clear()
         for idx, device in enumerate(self.device_manager.devices):
-            self._devices.insertItem(idx, device.product, device.hash)
+            self._devices.insertItem(idx, device.display_name, device.hash)
             if (
                 self._selected_device is not None
                 and self._selected_device.hash == device.hash

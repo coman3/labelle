@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import platform
+from enum import Enum
 from textwrap import dedent
 from typing import Any, NoReturn
 
@@ -12,6 +13,9 @@ from labelle.lib.constants import (
     HID_INTERFACE_CLASS,
     PRINTER_INTERFACE_CLASS,
     SUPPORTED_PRODUCTS,
+    TSC_PRODUCTS,
+    TSC_VENDOR,
+    UNCONFIRMED_MESSAGE,
 )
 
 LOG = logging.getLogger(__name__)
@@ -21,6 +25,14 @@ GITHUB_ISSUE_UDEV = "<https://github.com/labelle-org/labelle/issues/6>"
 
 class UsbDeviceError(RuntimeError):
     pass
+
+
+class LabelerKind(str, Enum):
+    DYMO = "dymo"
+    TSC = "tsc"
+
+
+SUPPORTED_VENDORS = {DEV_VENDOR: LabelerKind.DYMO, TSC_VENDOR: LabelerKind.TSC}
 
 
 class UsbDevice:
@@ -83,14 +95,41 @@ class UsbDevice:
 
     @staticmethod
     def _is_supported_vendor(dev: usb.core.Device) -> bool:
-        return dev.idVendor == DEV_VENDOR
+        return dev.idVendor in SUPPORTED_VENDORS
+
+    @property
+    def kind(self) -> LabelerKind:
+        return SUPPORTED_VENDORS[self.id_vendor]
 
     @property
     def is_supported(self) -> bool:
-        return (
-            self._is_supported_vendor(self._dev)
-            and self.id_product in SUPPORTED_PRODUCTS
-        )
+        if not self._is_supported_vendor(self._dev):
+            return False
+        if self.kind == LabelerKind.TSC:
+            # All TSC printers speak TSPL, so accept any of their USB printers.
+            return True
+        return self.id_product in SUPPORTED_PRODUCTS
+
+    @property
+    def is_confirmed(self) -> bool:
+        if self.kind == LabelerKind.TSC:
+            return self.id_product in TSC_PRODUCTS
+        return self.is_supported
+
+    @property
+    def display_name(self) -> str:
+        """Human-readable name, also for devices without a USB product string."""
+        if self.kind == LabelerKind.TSC and self.id_product in TSC_PRODUCTS:
+            name = TSC_PRODUCTS[self.id_product]
+        elif self.product:
+            name = self.product
+        elif self.kind == LabelerKind.DYMO and self.id_product in SUPPORTED_PRODUCTS:
+            name = SUPPORTED_PRODUCTS[self.id_product]
+        else:
+            name = f"{self.kind.value.upper()} printer ({self.vendor_product_id})"
+        if not self.is_confirmed:
+            name = f"{name} {UNCONFIRMED_MESSAGE}"
+        return name
 
     @staticmethod
     def supported_devices() -> set[UsbDevice]:
@@ -185,7 +224,7 @@ class UsbDevice:
             Next, refresh udev with:
 
                 sudo udevadm control --reload-rules
-                sudo udevadm trigger --attr-match=idVendor="0922"
+                sudo udevadm trigger --attr-match=idVendor="{self.id_vendor:04x}"
 
             Finally, turn your device off and back on again to activate the new permissions.
 
@@ -278,6 +317,20 @@ class UsbDevice:
     def dispose(self) -> None:
         usb.util.dispose_resources(self._dev)
 
+    def reattach_kernel_driver(self) -> None:
+        """Hand the interface back to the OS printer driver (e.g. usblp).
+
+        This keeps the printer usable by other software (CUPS, /dev/usb/lp*) when
+        labelle is not printing.
+        """
+        if self._intf is None:
+            return
+        try:
+            if not self._dev.is_kernel_driver_active(self._intf.bInterfaceNumber):
+                self._dev.attach_kernel_driver(self._intf.bInterfaceNumber)
+        except (NotImplementedError, usb.core.USBError) as e:
+            LOG.debug(f"Could not reattach kernel driver: {e}")
+
     def is_match(self, patterns: list[str] | None) -> bool:
         if patterns is None:
             return True
@@ -288,6 +341,7 @@ class UsbDevice:
                 pattern in (self.manufacturer or "").lower()
                 or pattern in (self.product or "").lower()
                 or pattern in (self.serial_number or "").lower()
+                or pattern in self.display_name.lower()
             )
         return match
 

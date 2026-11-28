@@ -15,7 +15,7 @@ from labelle.gui.q_label_widgets import (
     TextDymoLabelWidget,
 )
 from labelle.lib.constants import Direction
-from labelle.lib.devices.dymo_labeler import DymoLabeler
+from labelle.lib.devices.labeler import Labeler
 from labelle.lib.render_engines import (
     HorizontallyCombinedRenderEngine,
     PrintPayloadRenderEngine,
@@ -74,14 +74,14 @@ class QLabelList(QListWidget):
         Image.Image, name="renderPrintPayloadSignal"
     )
     render_context: RenderContext | None
-    dymo_labeler: DymoLabeler | None
+    labeler: Labeler | None
     h_margin_mm: float
     min_label_width_mm: float | None
     justify: Direction
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.dymo_labeler = None
+        self.labeler = None
         self.h_margin_mm = 0.0
         self.min_label_width_mm = None
         self.justify = Direction.CENTER
@@ -111,7 +111,7 @@ class QLabelList(QListWidget):
 
     def update_params(
         self,
-        dymo_labeler: DymoLabeler,
+        labeler: Labeler,
         h_margin_mm: float,
         min_label_width_mm: float,
         render_context: RenderContext,
@@ -121,14 +121,14 @@ class QLabelList(QListWidget):
 
         Args:
         ----
-            dymo_labeler: an instance of DymoLabeler object
+            labeler: the labeler (printer) the label is rendered for
             h_margin_mm: horizontal margin [mm]
             min_label_width_mm: minimum label width [mm]
             render_context (RenderContext): The new render context to use.
             justify: justification [left,center, right]
 
         """
-        self.dymo_labeler = dymo_labeler
+        self.labeler = labeler
         self.h_margin_mm = h_margin_mm
         self.min_label_width_mm = min_label_width_mm
         self.justify = justify
@@ -153,16 +153,30 @@ class QLabelList(QListWidget):
                     render_engines.append(render_engine)
         return HorizontallyCombinedRenderEngine(render_engines=render_engines)
 
+    @property
+    def _margin_params(self) -> dict:
+        assert self.labeler is not None
+        dpi = self.labeler.dpi
+        fixed_length_px = self.labeler.fixed_length_px
+        if fixed_length_px is None:
+            min_width_px = mm_to_px(self.min_label_width_mm, dpi)
+        else:
+            min_width_px = fixed_length_px
+        return {
+            "visible_horizontal_margin_px": mm_to_px(self.h_margin_mm, dpi),
+            "labeler_margin_px": self.labeler.labeler_margin_px,
+            "max_width_px": fixed_length_px,
+            "min_width_px": min_width_px,
+            "shrink_to_fit": self.labeler.shrink_to_fit,
+        }
+
     def render_preview(self) -> None:
-        assert self.dymo_labeler is not None
+        assert self.labeler is not None
         assert self.render_context is not None
         render_engine = PrintPreviewRenderEngine(
             render_engine=self._payload_render_engine,
             justify=self.justify,
-            visible_horizontal_margin_px=mm_to_px(self.h_margin_mm),
-            labeler_margin_px=self.dymo_labeler.labeler_margin_px,
-            max_width_px=None,
-            min_width_px=mm_to_px(self.min_label_width_mm),
+            **self._margin_params,
         )
         try:
             bitmap = render_engine.render(self.render_context)
@@ -173,15 +187,12 @@ class QLabelList(QListWidget):
         self.renderPrintPreviewSignal.emit(bitmap)
 
     def render_print(self) -> None:
-        assert self.dymo_labeler is not None
+        assert self.labeler is not None
         assert self.render_context is not None
         render_engine = PrintPayloadRenderEngine(
             render_engine=self._payload_render_engine,
             justify=self.justify,
-            visible_horizontal_margin_px=mm_to_px(self.h_margin_mm),
-            labeler_margin_px=self.dymo_labeler.labeler_margin_px,
-            max_width_px=None,
-            min_width_px=mm_to_px(self.min_label_width_mm),
+            **self._margin_params,
         )
         try:
             bitmap, _ = render_engine.render_with_meta(self.render_context)

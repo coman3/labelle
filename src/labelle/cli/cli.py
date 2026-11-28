@@ -18,7 +18,6 @@ from labelle import __version__
 from labelle.lib.constants import (
     DEFAULT_BARCODE_TYPE,
     DEFAULT_MARGIN_PX,
-    PIXELS_PER_MM,
     USE_QR,
     BarcodeType,
     Direction,
@@ -27,6 +26,21 @@ from labelle.lib.constants import (
 )
 from labelle.lib.devices.device_manager import DeviceManager, DeviceManagerNoDevices
 from labelle.lib.devices.dymo_labeler import DymoLabeler
+from labelle.lib.devices.labeler import Labeler
+from labelle.lib.devices.tsc_labeler import (
+    TSC_MEDIA_SIZES,
+    Orientation,
+    TscLabeler,
+    TscMedia,
+    find_media_size,
+)
+from labelle.lib.devices.usb_device import LabelerKind
+from labelle.lib.document import DocumentError, LabelDocument
+from labelle.lib.document_render import (
+    bitmap_to_preview,
+    mm_to_dots,
+    render_document,
+)
 from labelle.lib.env_config import is_verbose_env_vars
 from labelle.lib.font_config import (
     DefaultFontStyle,
@@ -50,16 +64,26 @@ from labelle.lib.render_engines import (
     SamplePatternRenderEngine,
     TextRenderEngine,
 )
+from labelle.lib.utils import mm_to_px
 
 LOG = logging.getLogger(__name__)
 
 
-def mm_to_payload_px(mm: float, margin: float) -> float:
+def mm_to_payload_px(mm: float, margin: float, dpi: float) -> float:
     """Convert a length in mm to a number of pixels of payload.
 
-    The print resolution is 7 pixels/mm, and margin is subtracted from each side.
+    The margin is subtracted from each side.
     """
-    return max(0, (mm * PIXELS_PER_MM) - margin * 2)
+    return max(0, (mm_to_px(mm, dpi)) - margin * 2)
+
+
+def media_size_callback(value: str | None) -> str | None:
+    if value is not None:
+        try:
+            find_media_size(value)
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
+    return value
 
 
 def version_callback(value: bool) -> None:
@@ -99,7 +123,10 @@ def list_devices() -> NoReturn:
     table = Table(*headers, show_header=True)
     for device in device_manager.devices:
         table.add_row(
-            device.manufacturer, device.product, device.serial_number, device.usb_id
+            device.manufacturer,
+            device.display_name,
+            device.serial_number,
+            device.usb_id,
         )
     console.print(table)
     raise typer.Exit()
@@ -238,6 +265,61 @@ def default(
         int | None,
         typer.Option(help="Tape size [mm]", rich_help_panel="Device Configuration"),
     ] = None,
+    media: Annotated[
+        str | None,
+        typer.Option(
+            callback=media_size_callback,
+            help=(
+                "Label size for page printers (TSC). One of: "
+                + ", ".join(size.key for size in TSC_MEDIA_SIZES)
+                + ". Defaults to the size the printer is configured for."
+            ),
+            rich_help_panel="Device Configuration",
+        ),
+    ] = None,
+    orientation: Annotated[
+        Orientation,
+        typer.Option(
+            help=(
+                "Page printers (TSC): run the content along the label's length "
+                "(landscape) or across its width (portrait)"
+            ),
+            rich_help_panel="Device Configuration",
+        ),
+    ] = Orientation.LANDSCAPE,
+    speed: Annotated[
+        float | None,
+        typer.Option(
+            help=(
+                "Page printers (TSC): print speed [inches/s]. Slower is sharper. "
+                "The printer remembers this setting"
+            ),
+            rich_help_panel="Device Configuration",
+        ),
+    ] = None,
+    density: Annotated[
+        int | None,
+        typer.Option(
+            min=0,
+            max=15,
+            help=(
+                "Page printers (TSC): print darkness, 0-15. "
+                "The printer remembers this setting"
+            ),
+            rich_help_panel="Device Configuration",
+        ),
+    ] = None,
+    template: Annotated[
+        Path | None,
+        typer.Option(
+            help="Print a label designed in labelle-gui (*.labelle.json)",
+            rich_help_panel="Elements",
+        ),
+    ] = None,
+    copies: Annotated[
+        int,
+        typer.Option(min=1, help="Number of copies to print"),
+    ] = 1,
     # Old dymoprint arguments
     preview: Annotated[
         bool,
@@ -377,6 +459,10 @@ def default(
 ) -> None:
     if ctx.invoked_subcommand is not None:
         return
+    if text == ["list-devices"]:
+        # The positional text argument swallows the subcommand name; without
+        # this, "labelle list-devices" would print a label saying "list-devices".
+        list_devices()
 
     if (not verbose) and (not is_verbose_env_vars()):
         # Neither --verbose flag nor the environment variable is set.
@@ -573,29 +659,71 @@ def default(
         min_label_mm_len = fixed_length
         max_label_mm_len = fixed_length
 
-    min_payload_len_px = mm_to_payload_px(min_label_mm_len, margin_px)
-    max_payload_len_px = (
-        mm_to_payload_px(max_label_mm_len, margin_px)
-        if max_label_mm_len is not None
-        else None
-    )
-
     if output == Output.PRINTER:
         device_manager = get_device_manager()
         device = device_manager.find_and_select_device(patterns=device_pattern)
-        device.setup()
+        kind = device.kind
     else:
         device = None
+        # Without a printer, render for a page printer if a page size was given
+        kind = LabelerKind.TSC if media is not None else LabelerKind.DYMO
 
-    dymo_labeler = DymoLabeler(tape_size_mm=tape_size_mm, device=device)
+    labeler: Labeler
+    min_payload_len_px: float
+    max_payload_len_px: float | None
+    if kind == LabelerKind.TSC:
+        if tape_size_mm is not None:
+            raise typer.BadParameter("--tape-size-mm only applies to Dymo printers")
+        if min_length or max_length is not None or fixed_length is not None:
+            raise typer.BadParameter(
+                "The label length of page printers is set by --media"
+            )
+        tsc_labeler = TscLabeler(
+            media=TscMedia(find_media_size("4x6in"), orientation),
+            speed=speed,
+            density=density,
+        )
+        # Selecting the device reads the media size the printer is configured for
+        tsc_labeler.device = device
+        if device is not None and tsc_labeler.device is None:
+            raise typer.Exit(1)
+        if media is not None:
+            tsc_labeler.media = TscMedia(find_media_size(media), orientation)
+        else:
+            tsc_labeler.media = TscMedia(tsc_labeler.media.size, orientation)
+        labeler = tsc_labeler
+        max_payload_len_px = tsc_labeler.fixed_length_px
+        min_payload_len_px = max_payload_len_px or 0.0
+    else:
+        if media is not None or speed is not None or density is not None:
+            raise typer.BadParameter(
+                "--media, --speed and --density only apply to page printers (TSC)"
+            )
+        if device is not None:
+            device.setup()
+        labeler = DymoLabeler(tape_size_mm=tape_size_mm, device=device)
+        min_payload_len_px = mm_to_payload_px(min_label_mm_len, margin_px, labeler.dpi)
+        max_payload_len_px = (
+            mm_to_payload_px(max_label_mm_len, margin_px, labeler.dpi)
+            if max_label_mm_len is not None
+            else None
+        )
+
+    if template is not None:
+        if render_engines:
+            raise typer.BadParameter("--template can't be combined with other elements")
+        _output_template(template, labeler, output, copies)
+        return
+
     if not render_engines:
         raise typer.BadParameter("No elements to print")
     render_engine = HorizontallyCombinedRenderEngine(render_engines)
     render_context = RenderContext(
         background_color="white",
         foreground_color="black",
-        height_px=dymo_labeler.height_px,
+        height_px=labeler.height_px,
         preview_show_margins=False,
+        dpi=labeler.dpi,
     )
 
     # print or show the label
@@ -605,23 +733,56 @@ def default(
             render_engine=render_engine,
             justify=justify,
             visible_horizontal_margin_px=margin_px,
-            labeler_margin_px=dymo_labeler.labeler_margin_px,
+            labeler_margin_px=labeler.labeler_margin_px,
             max_width_px=max_payload_len_px,
             min_width_px=min_payload_len_px,
+            shrink_to_fit=labeler.shrink_to_fit,
         )
         bitmap, _ = render.render_with_meta(render_context)
-        dymo_labeler.print(bitmap)
+        for _ in range(copies):
+            labeler.print(bitmap)
     else:
         render = PrintPreviewRenderEngine(
             render_engine=render_engine,
             justify=justify,
             visible_horizontal_margin_px=margin_px,
-            labeler_margin_px=dymo_labeler.labeler_margin_px,
+            labeler_margin_px=labeler.labeler_margin_px,
             max_width_px=max_payload_len_px,
             min_width_px=min_payload_len_px,
+            shrink_to_fit=labeler.shrink_to_fit,
         )
         bitmap = render.render(render_context)
         output_bitmap(bitmap, output)
+
+
+def _output_template(path: Path, labeler: Labeler, output: Output, copies: int) -> None:
+    """Render a canvas-editor document for the labeler, then print or show it."""
+    try:
+        document = LabelDocument.load(path)
+    except (OSError, DocumentError, KeyError, ValueError) as e:
+        raise typer.BadParameter(f"Cannot read {path}: {e}") from None
+    setup = labeler.page_setup()
+    width_px = setup.width_px or mm_to_dots(document.effective_width_mm(), setup.dpi)
+    result = render_document(document, setup.dpi, (width_px, setup.height_px))
+    err_console = Console(stderr=True)
+    if abs(document.height_mm - setup.height_mm) > 0.5:
+        err_console.print(
+            f"Warning: the label is {document.height_mm:.1f} mm high but the media "
+            f"({setup.description}) is {setup.height_mm:.1f} mm; content may be cut off"
+        )
+    for element_id, error in result.errors.items():
+        err_console.print(f"Warning: element {element_id} is blank: {error}")
+    if output == Output.PRINTER:
+        labeler.print_page(result.image, copies=copies)
+    elif output == Output.PNG:
+        bitmap_to_preview(result.image).save("output.png", dpi=(setup.dpi, setup.dpi))
+        typer.echo("Saved output.png")
+    elif output == Output.BROWSER:
+        output_bitmap(bitmap_to_preview(result.image), output)
+    elif output == Output.IMAGEMAGICK:
+        bitmap_to_preview(result.image).show()
+    else:
+        raise typer.BadParameter("Templates can be output to a printer, png or browser")
 
 
 def main() -> None:
